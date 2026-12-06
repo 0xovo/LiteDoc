@@ -104,6 +104,58 @@ function triageFiles(files) {
 }
 
 // Enhanced Layout Extraction (Tables, Vectors, Equations)
+// A vector cluster whose interior is mostly document text is not a
+// figure: ruled tables and shaded heading bars are drawn as paths, so
+// their outlines cluster into a page-sized figure and the consumption
+// below would delete the holder block, headings and table text that sit
+// inside it (Issue #2, AMMA statement). Genuine figures (charts and
+// diagrams) carry only a handful of short labels inside, so they fail
+// every leg of this test and are still extracted and still consume
+// their label text.
+function lineGroupBBox(lg) {
+    const items = (lg.items || []).filter(it => !it.garbage && (it.str || "").trim());
+    if (!items.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of items) {
+        x0 = Math.min(x0, it.x); x1 = Math.max(x1, it.x + (it.width || 0));
+        y0 = Math.min(y0, it.y); y1 = Math.max(y1, it.y + (it.height || 10));
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+export function figureClusterTextStats(cluster, lineGroups) {
+    const area = Math.max(1, cluster.w * cluster.h);
+    let count = 0, chars = 0, textArea = 0, longLines = 0;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const lg of lineGroups || []) {
+        if (lg.garbage) continue;
+        const bb = lineGroupBBox(lg);
+        if (!bb) continue;
+        const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+        if (cx < cluster.x || cx > cluster.x + cluster.w ||
+            cy < cluster.y || cy > cluster.y + cluster.h) continue;
+        const text = (lg.text || lg.rawText || "").trim();
+        count++; chars += text.length; textArea += bb.w * bb.h;
+        if (text.length >= 20 && bb.w >= cluster.w * 0.35) longLines++;
+        x0 = Math.min(x0, bb.x); x1 = Math.max(x1, bb.x + bb.w);
+        y0 = Math.min(y0, bb.y); y1 = Math.max(y1, bb.y + bb.h);
+    }
+    return {
+        count, chars, longLines,
+        density: textArea / area,
+        spanW: count ? (x1 - x0) / cluster.w : 0,
+        spanH: count ? (y1 - y0) / cluster.h : 0,
+    };
+}
+
+export function isTextHeavyFigureCluster(cluster, lineGroups) {
+    const s = figureClusterTextStats(cluster, lineGroups);
+    if (s.count < 6) return false;
+    const denseText = s.density >= 0.12 && (s.longLines >= 3 || s.chars >= 180);
+    const wideText = s.longLines >= 4 && s.spanW >= 0.6 && s.chars >= 180;
+    return (denseText || wideText) && s.spanH >= 0.4;
+}
+
 async function extractVectorRegions(ctx) {
     if (!settings.vectorsEnabled) return '';
     const { page, pdfjsLib, pageNum, pageW, pageH, fileName, extractedImages, logToTerminal } = ctx;
@@ -167,11 +219,18 @@ async function extractVectorRegions(ctx) {
         }
         if (!merged) clusters.push({ ...b, count: 1 });
     }
-    const figures = clusters.filter(c =>
+    let figures = clusters.filter(c =>
         c.count >= 3 &&
         c.w > pageW * 0.08 && c.h > pageH * 0.05 &&
         c.w < pageW * 0.95 && c.h < pageH * 0.95
     );
+    // Reject clusters that are really a ruled table / text zone: as a
+    // figure they would consume every text line inside the crop.
+    const textHeavy = figures.filter(c => isTextHeavyFigureCluster(c, ctx.lineGroups));
+    if (textHeavy.length) {
+        if (ctx.logToTerminal) ctx.logToTerminal(`Vector extraction: rejected ${textHeavy.length} text-heavy cluster(s) (ruled table / text zone, not a figure)`, 'info');
+        figures = figures.filter(c => !textHeavy.includes(c));
+    }
     if (!figures.length) return '';
 
     const imgRes = (typeof state !== 'undefined' && state.selectedImgRes) ? state.selectedImgRes : 1;
