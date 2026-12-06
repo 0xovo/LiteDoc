@@ -1393,12 +1393,9 @@ export const executePdfConversion = async function (files) {
                                 else {
                                     const gap = prevY !== null ? (prevY - lg.y) : 0;
                                     if (gap > medH * activeConfig.paragraphGapThreshold) flushPara();
-                                    if (prevLine && Math.abs(lg.fontSize - prevLine.fontSize) < 0.6 && gap < medH * activeConfig.continuationGapThreshold) {
-                                    let joiner = paragraphBuf.endsWith('-') ? '' : ' ';
-                                    if (paragraphBuf.endsWith('-') && dropSoftHyphen(paragraphBuf, txt)) { paragraphBuf = paragraphBuf.slice(0, -1); joiner = ''; }
-                                    paragraphBuf += joiner + txt;
-                                }
-                                    else paragraphBuf = txt;
+                                    const mergedPara = utils.appendParagraphLine(paragraphBuf, txt, !!(prevLine && Math.abs(lg.fontSize - prevLine.fontSize) < 0.6 && gap < medH * activeConfig.continuationGapThreshold), dropSoftHyphen);
+                                    if (mergedPara.flushed) mdArr.push(mergedPara.flushed);
+                                    paragraphBuf = mergedPara.buf;
                                 }
                             }
                             prevY = lg.y; prevLine = lg;

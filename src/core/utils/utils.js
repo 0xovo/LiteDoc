@@ -348,7 +348,23 @@ function buildFingerprintSet(allPageLines, totalPages) {
     return repeating;
 }
 
-export { scriptBucket, isSymbolGlyph, expandText, normalizeFingerprint, detectCorruptedFonts, itemGibberishScore, joinLineItems, detectColumnSplit, classifyHeadings, headingLevel, buildFingerprintSet };
+
+// Paragraph accumulation for linesToMd: a continuation line merges into
+// the open paragraph (soft-hyphen rules apply); any other line must first
+// FLUSH the open paragraph. Replacing the buffer silently dropped lines
+// (Issue #2: the AMMA validity line vanished when the PART A line followed
+// it at a gap under the paragraph threshold).
+function appendParagraphLine(paragraphBuf, txt, isContinuation, dropSoftHyphen) {
+    if (isContinuation) {
+        let joiner = paragraphBuf.endsWith("-") ? "" : " ";
+        if (paragraphBuf.endsWith("-") && dropSoftHyphen(paragraphBuf, txt)) { paragraphBuf = paragraphBuf.slice(0, -1); joiner = ""; }
+        return { flushed: null, buf: paragraphBuf + joiner + txt };
+    }
+    const flushed = paragraphBuf.trim() ? paragraphBuf.trim() : null;
+    return { flushed, buf: txt };
+}
+
+export { scriptBucket, isSymbolGlyph, expandText, normalizeFingerprint, detectCorruptedFonts, itemGibberishScore, joinLineItems, detectColumnSplit, classifyHeadings, headingLevel, buildFingerprintSet, appendParagraphLine };
 
 // global ace sync flag removed - consolidated in state.js
 

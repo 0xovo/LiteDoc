@@ -297,6 +297,21 @@ var LiteDocCore = (function () {
         return repeating;
     }
 
+    // Paragraph accumulation for linesToMd: a continuation line merges into
+    // the open paragraph (soft-hyphen rules apply); any other line must first
+    // FLUSH the open paragraph. Replacing the buffer silently dropped lines
+    // (Issue #2: the AMMA validity line vanished when the PART A line followed
+    // it at a gap under the paragraph threshold).
+    function appendParagraphLine(paragraphBuf, txt, isContinuation, dropSoftHyphen) {
+        if (isContinuation) {
+            let joiner = paragraphBuf.endsWith("-") ? "" : " ";
+            if (paragraphBuf.endsWith("-") && dropSoftHyphen(paragraphBuf, txt)) { paragraphBuf = paragraphBuf.slice(0, -1); joiner = ""; }
+            return { flushed: null, buf: paragraphBuf + joiner + txt };
+        }
+        const flushed = paragraphBuf.trim() ? paragraphBuf.trim() : null;
+        return { flushed, buf: txt };
+    }
+
     // settings
     const STORAGE_KEY = 'litedoc_addon_settings_v1';
     const settings = {
@@ -2916,12 +2931,9 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
                                     else {
                                         const gap = prevY !== null ? (prevY - lg.y) : 0;
                                         if (gap > medH * activeConfig$1.paragraphGapThreshold) flushPara();
-                                        if (prevLine && Math.abs(lg.fontSize - prevLine.fontSize) < 0.6 && gap < medH * activeConfig$1.continuationGapThreshold) {
-                                            let joiner = paragraphBuf.endsWith('-') ? '' : ' ';
-                                            if (paragraphBuf.endsWith('-') && dropSoftHyphen(paragraphBuf, txt)) { paragraphBuf = paragraphBuf.slice(0, -1); joiner = ''; }
-                                            paragraphBuf += joiner + txt;
-                                        }
-                                        else paragraphBuf = txt;
+                                        const mergedPara = appendParagraphLine(paragraphBuf, txt, !!(prevLine && Math.abs(lg.fontSize - prevLine.fontSize) < 0.6 && gap < medH * activeConfig$1.continuationGapThreshold), dropSoftHyphen);
+                                        if (mergedPara.flushed) mdArr.push(mergedPara.flushed);
+                                        paragraphBuf = mergedPara.buf;
                                     }
                                 }
                                 prevY = lg.y; prevLine = lg;
