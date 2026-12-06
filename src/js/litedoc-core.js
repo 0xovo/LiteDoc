@@ -639,6 +639,99 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
         return md;
     }
 
+    // The trailing multi-cell run of a line list: the run the list
+    // ends with, ignoring single-cell lines after it (a section line
+    // or a caption the block builder already handles).
+    function trailingRun(lines) {
+        const run = [];
+        for (let i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].cells.length >= 2) run.unshift(lines[i]);
+            else if (run.length > 0) break;
+        }
+        return run;
+    }
+
+    // The leading multi-cell run of a line list, ignoring single-cell
+    // lines before it (part headings, titles).
+    function leadingRun(lines) {
+        const run = [];
+        for (const l of lines) {
+            if (l.cells.length >= 2) run.push(l);
+            else if (run.length > 0) break;
+        }
+        return run;
+    }
+
+    // Two block groups join into one table stream when the run one
+    // ends with and the run the next starts with share column
+    // geometry: the seam between them is inside one table (a header
+    // band, a rows band). Anything else (prose blocks, a neighbouring
+    // table with different columns, another column of a multi-column
+    // page) keeps its own pass, exactly as before.
+    function tableSeamJoins(tailLines, headLines) {
+        const tail = trailingRun(tailLines);
+        const head = leadingRun(headLines);
+        if (tail.length === 0 || head.length === 0) return false;
+        return tableRunsShareGeometry(tail, head);
+    }
+
+
+    // Merge block groups into table streams at table-internal
+    // seams only (tableSeamJoins). A group holding a lone single-
+    // cell line is held back one step: it joins the stream when it
+    // reads as a section row between the run before it and the run
+    // after it (isTableSectionJoin), as with the AMMA "Capital
+    // Gains" band, whose block holds nothing but the section line.
+    function mergeTableSeamGroups(groups) {
+        if (!groups || groups.length < 2) return groups;
+        const streams = [];
+        let pending = null;
+        const pushStream = (group, glines) => streams.push({ groups: [group], lines: glines });
+        for (const group of groups) {
+            const glines = reconstructTableLines(group);
+            if (streams.length === 0) { pushStream(group, glines); continue; }
+            if (pending) {
+                // The section line can sit inside the y span of the
+                // accumulated stream (its block was drawn between
+                // rows of the block around it), so judge it against
+                // the lines that bracket its y, not the stream tail.
+                const secY = pending.lines[0].y;
+                const curLines = streams[streams.length - 1].lines;
+                const before = curLines.filter(l => l.y > secY);
+                const afterRun = leadingRun([...curLines.filter(l => l.y < secY), ...glines]);
+                if (afterRun.length > 0 && isTableSectionJoin(before, pending.lines[0], afterRun)) {
+                    const cur = streams[streams.length - 1];
+                    cur.groups.push(pending.group, group);
+                    cur.lines.push(...pending.lines, ...glines);
+                    pending = null;
+                    continue;
+                }
+                pushStream(pending.group, pending.lines);
+                pending = null;
+            }
+            const cur = streams[streams.length - 1];
+            let singleLine = null;
+            if (glines.length === 1 && glines[0].cells.length < 2) singleLine = glines[0];
+            else if (glines.length === 0 && group.length === 1 && group[0].items && group[0].items.length > 0) {
+                // Too few items to reconstruct (a lone section line
+                // has one or two): synthesize the candidate line from
+                // the group itself; it only feeds the join decision.
+                const items = [...group[0].items].sort((a, b) => a.x - b.x);
+                singleLine = { y: typeof group[0].y === "number" ? group[0].y : items[0].y, cells: [{ str: items.map(it => it.str).join(" "), xMin: Math.min(...items.map(it => it.x)), xMax: Math.max(...items.map(it => it.x + (it.width || 0))), items }] };
+            }
+            if (singleLine) { pending = { group, lines: [singleLine] }; continue; }
+            if (tableSeamJoins(cur.lines, glines)) {
+                cur.groups.push(group);
+                cur.lines.push(...glines);
+            } else {
+                pushStream(group, glines);
+            }
+        }
+        if (pending) pushStream(pending.group, pending.lines);
+        return streams.map(st => st.groups.flat());
+    }
+
+
     async function detectTables(ctx) {
         if (!settings.tablesEnabled) return '';
         const { lineGroups, columns, leftLines, rightLines, logToTerminal } = ctx;
@@ -646,7 +739,8 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
         let finalMd = '';
         let tableState = { idx: 1 };
 
-        const linesToUse = columns && columns.length > 0 ? columns : (leftLines && rightLines ? [leftLines, rightLines] : [lineGroups]);
+        const groups = columns && columns.length > 1 ? mergeTableSeamGroups(columns) : columns;
+        const linesToUse = groups && groups.length > 0 ? groups : (leftLines && rightLines ? [leftLines, rightLines] : [lineGroups]);
 
         for (let i = 0; i < linesToUse.length; i++) {
             const currentLines = linesToUse[i];
@@ -657,10 +751,88 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
         return finalMd;
     }
 
-    async function processTableLines(linesToProcess, ctx, columnLabel, tableState) {
-        const { logToTerminal } = ctx;
-        logToTerminal(`Table detection: Restructuring text grid for analysis (${columnLabel})`, 'info');
+    // Column starts of a set of table row lines, consolidated the same
+    // way the table emitter derives them (round to 10, merge within 25).
+    function tableColumnStarts(rowLines) {
+        const starts = new Set();
+        rowLines.forEach(l => l.cells.forEach(c => starts.add(Math.round(c.xMin / 10) * 10)));
+        const cols = [];
+        for (const c of Array.from(starts).sort((a, b) => a - b)) {
+            if (cols.length === 0 || c - cols[cols.length - 1] > 25) cols.push(c);
+        }
+        return cols;
+    }
 
+    // Two multi-cell runs share column geometry when they start at the
+    // same left edge and every column of the second run lands on a
+    // column of the first. A subset is fine (later rows may fill fewer
+    // columns); a column the first run never had is not.
+    function tableRunsShareGeometry(blockRowLines, runLines) {
+        const a = tableColumnStarts(blockRowLines);
+        const b = tableColumnStarts(runLines);
+        if (a.length < 2 || b.length < 2) return false;
+        if (Math.abs(a[0] - b[0]) > 30) return false;
+        return b.every(cb => a.some(ca => Math.abs(ca - cb) <= 30));
+    }
+
+    // A lone single-cell line between two multi-cell runs is an in-table
+    // section row (financial statements do this: "Australian Income",
+    // "Capital Gains", ...) when the runs around it share column
+    // geometry, the line starts at the left edge of the table, and the
+    // vertical spacing around it stays in the rhythm of the table.
+    // Anything else still breaks the block, exactly as before.
+    function isTableSectionJoin(blockLines, sectionLine, nextRun) {
+        const blockRows = blockLines.filter(l => l.cells.length >= 2);
+        if (blockRows.length === 0 || nextRun.length === 0) return false;
+        if (!tableRunsShareGeometry(blockRows, nextRun)) return false;
+        if (Math.abs(sectionLine.cells[0].xMin - tableColumnStarts(blockRows)[0]) > 30) return false;
+        const internal = [];
+        for (let k = 1; k < blockRows.length; k++) internal.push(Math.abs(blockRows[k - 1].y - blockRows[k].y));
+        for (let k = 1; k < nextRun.length; k++) internal.push(Math.abs(nextRun[k - 1].y - nextRun[k].y));
+        internal.sort((a, b) => a - b);
+        const median = internal.length ? internal[Math.floor(internal.length / 2)] : 0;
+        const limit = median > 0 ? Math.max(3 * median, median + 15) : 45;
+        if (Math.abs(blockRows[blockRows.length - 1].y - sectionLine.y) > limit) return false;
+        if (Math.abs(sectionLine.y - nextRun[0].y) > limit) return false;
+        return true;
+    }
+
+    // Form table blocks from lines whose cells are already computed. A
+    // block is a run of multi-cell lines; a qualifying single-cell line
+    // (isTableSectionJoin) rides along flagged isSectionRow instead of
+    // shattering the block. Blocks still need >= 3 multi-cell lines.
+    function formTableBlocks(lines) {
+        const isRow = l => l.cells.length >= 2;
+        const blocks = [];
+        let i = 0;
+        while (i < lines.length) {
+            if (!isRow(lines[i])) { i++; continue; }
+            const block = [lines[i]];
+            i++;
+            while (i < lines.length) {
+                if (isRow(lines[i])) { block.push(lines[i]); i++; continue; }
+                const sectionLine = lines[i];
+                const nextRun = [];
+                let j = i + 1;
+                while (j < lines.length && isRow(lines[j])) { nextRun.push(lines[j]); j++; }
+                if (nextRun.length > 0 && isTableSectionJoin(block, sectionLine, nextRun)) {
+                    sectionLine.isSectionRow = true;
+                    block.push(sectionLine, ...nextRun);
+                    i = j;
+                    continue;
+                }
+                break;
+            }
+            if (block.filter(isRow).length >= 3) blocks.push(block);
+        }
+        return blocks;
+    }
+
+
+    // Reconstruct strict horizontal lines (with cells) from the
+    // items of a set of line groups: the shared first half of
+    // table detection, also used to judge block-group seams.
+    function reconstructTableLines(linesToProcess) {
         // Extract all valid items and reconstruct strict horizontal lines
         const allItems = [];
         for (const lg of linesToProcess) {
@@ -672,7 +844,7 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             }
         }
 
-        if (allItems.length < 4) return '';
+        if (allItems.length < 4) return [];
 
         allItems.sort((a, b) => b.y - a.y || a.x - b.x);
 
@@ -692,13 +864,8 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             }
         }
 
-        if (lines.length < 2) return '';
 
-        const tableBlocks = [];
-        let currentBlock = [];
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
+        for (const line of lines) {
             const sortedItems = [...line.items].sort((a, b) => a.x - b.x);
             
             const cells = [];
@@ -724,25 +891,26 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
                 }
             }
             line.cells = cells;
-
-            const isTableRow = cells.length >= 2;
-
-            if (isTableRow) {
-                currentBlock.push(line);
-            } else {
-                if (currentBlock.length >= 3) {
-                    tableBlocks.push(currentBlock);
-                }
-                currentBlock = [];
-            }
         }
-        if (currentBlock.length >= 3) tableBlocks.push(currentBlock);
+
+        return lines;
+    }
+
+    async function processTableLines(linesToProcess, ctx, columnLabel, tableState) {
+        const { logToTerminal } = ctx;
+        logToTerminal(`Table detection: Restructuring text grid for analysis (${columnLabel})`, 'info');
+
+        const lines = reconstructTableLines(linesToProcess);
+        if (lines.length < 2) return '';
+
+        const tableBlocks = formTableBlocks(lines);
 
         let md = '';
         for (const blockLines of tableBlocks) {
-            // Find column boundaries
+            // Find column boundaries (section rows carry no columns)
+            const rowLines = blockLines.filter(l => !l.isSectionRow);
             const colStarts = new Set();
-            blockLines.forEach(l => l.cells.forEach(c => colStarts.add(Math.round(c.xMin / 10) * 10)));
+            rowLines.forEach(l => l.cells.forEach(c => colStarts.add(Math.round(c.xMin / 10) * 10)));
             const cols = Array.from(colStarts).sort((a, b) => a - b);
             
             // Consolidate columns that are too close
@@ -756,7 +924,7 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             if (numCols < 2) continue;
 
             // NEW: Column consistency gate
-            const colCounts = blockLines.map(l => l.cells.length);
+            const colCounts = rowLines.map(l => l.cells.length);
             const minCols = Math.min(...colCounts);
             const maxCols = Math.max(...colCounts);
             
@@ -779,6 +947,12 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             const colExt = Array.from({ length: numCols }, () => ({ min: Infinity, max: -Infinity }));
 
             for (const line of blockLines) {
+                if (line.isSectionRow) {
+                    const sectionData = Array(numCols).fill("");
+                    sectionData[0] = line.cells.map(c => c.str).join(" ");
+                    grid.push({ rowData: sectionData, line, section: true });
+                    continue;
+                }
                 const rowData = Array(numCols).fill('');
                 for (const cell of line.cells) {
                     let bestCol = 0;
@@ -857,7 +1031,7 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
         grid.forEach(r => r.rowData.forEach(c => { if (c.trim()) cellTextsAll.push(c.trim()); }));
         const numericShare = cellTextsAll.length ? cellTextsAll.filter(c => /^[-+]?[0-9][0-9.,:%\s]*$/.test(c)).length / cellTextsAll.length : 0;
         let alignHits = 0, alignTotal = 0;
-        for (const line of blockLines) {
+        for (const line of rowLines) {
             for (const cell of line.cells) {
                 alignTotal++;
                 let best = Infinity;
@@ -913,6 +1087,7 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             let tableMd = '\n\n';
             for (let r = 0; r < grid.length; r++) {
                 const rowTexts = grid[r].rowData.map(esc);
+                if (grid[r].section && rowTexts[0]) rowTexts[0] = "**" + rowTexts[0] + "**";
                 tableMd += '| ' + rowTexts.join(' | ') + ' |\n';
 
                 if (r === 0) {
