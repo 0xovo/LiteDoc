@@ -12,6 +12,21 @@ import os
 import sys
 from pathlib import Path
 
+_MIME_BY_EXT = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+}
+
+
+def mime_for_name(name: str) -> str:
+    return _MIME_BY_EXT.get(Path(name).suffix.lower(), "application/pdf")
+
+
 _APP_CANDIDATES = (
     # explicit override, packaged copy, then repo layouts for development
     lambda: os.environ.get("LITEDOC_APP_HTML"),
@@ -82,12 +97,13 @@ class Engine:
             [self._ocr, self._lang, self._img_res, self._auto_resolve],
         )
         b64 = base64.b64encode(pdf_bytes).decode()
+        mime = mime_for_name(name)
         result = self._page.evaluate(
-            """async ([b64, filename]) => {
+            """async ([b64, filename, mime]) => {
                 const bin = atob(b64);
                 const bytes = new Uint8Array(bin.length);
                 for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                const file = new File([bytes], filename, { type: 'application/pdf' });
+                const file = new File([bytes], filename, { type: mime });
                 if (typeof window.executePdfConversion === 'undefined')
                     return { error: 'engine entrypoint missing' };
                 await window.executePdfConversion([file]);
@@ -106,7 +122,7 @@ class Engine:
                     low_confidence_pages: d.lowConfidencePages || [],
                 };
             }""",
-            [b64, name],
+            [b64, name, mime],
         )
         if result.get("error"):
             raise RuntimeError(result["error"])

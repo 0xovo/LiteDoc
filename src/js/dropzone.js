@@ -12,6 +12,17 @@ function pdfIconSvg(color) {
             </svg>`;
 }
 
+const SUPPORTED_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'];
+
+function isSupportedInputFile(f) {
+    if (!f) return false;
+    if (f.type === 'application/pdf') return true;
+    const name = (f.name || '').toLowerCase();
+    if (name.endsWith('.pdf')) return true;
+    if (SUPPORTED_IMAGE_EXTS.some(ext => name.endsWith(ext))) return true;
+    return !!f.type && f.type.startsWith('image/') && f.type !== 'image/svg+xml';
+}
+
 function formatBytes(bytes) {
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
@@ -262,7 +273,7 @@ async function handleFilesSelected(files, originalCount = 0) {
             console.warn('LiteDoc Addons not found (likely due to file:// CORS). Falling back to basic processing.');
         }
     } else if (originalCount > 0) {
-        showAlert('Invalid File', 'Please supply valid PDF document files.');
+        showAlert('Invalid File', 'Please supply valid PDF or image files.');
     }
 }
 
@@ -286,7 +297,7 @@ if (dropZone) {
         e.preventDefault();
         dragCounter = 0;
         dropZone.classList.remove('drag-active');
-        const files = Array.from(e.dataTransfer.files).filter(f => f.type === 'application/pdf');
+        const files = Array.from(e.dataTransfer.files).filter(isSupportedInputFile);
         handleFilesSelected(files, e.dataTransfer.files.length);
     });
     dropZone.addEventListener('click', (e) => { 
@@ -298,7 +309,7 @@ if (dropZone) {
 
 if (fileInput) {
     fileInput.addEventListener('change', e => {
-        const files = Array.from(e.target.files).filter(f => f.type === 'application/pdf' || f.type.startsWith('image/'));
+        const files = Array.from(e.target.files).filter(isSupportedInputFile);
         handleFilesSelected(files, e.target.files.length);
         e.target.value = ''; // Reset input to allow selecting the same file again
     });
@@ -307,7 +318,7 @@ if (fileInput) {
 // paste handler
 document.addEventListener('paste', e => {
     if (e.clipboardData && e.clipboardData.files.length) {
-        const files = Array.from(e.clipboardData.files).filter(f => f.type === 'application/pdf' || f.type.startsWith('image/'));
+        const files = Array.from(e.clipboardData.files).filter(isSupportedInputFile);
         handleFilesSelected(files, e.clipboardData.files.length);
         if (files.length > 0) showToast(`${files.length} file(s) pasted!`);
     }
@@ -324,3 +335,4 @@ window.clearQueue = clearQueue;
 window.unlockPendingFile = unlockPendingFile;
 window.handleStartProcess = handleStartProcess;
 window.handleFilesSelected = handleFilesSelected;
+window.isSupportedInputFile = isSupportedInputFile;

@@ -461,7 +461,7 @@
                 <!-- dropzone -->
                 <div id="drop-zone" class="lg:col-span-2 flex flex-col relative overflow-hidden h-fit welcome-animate welcome-delay-3"
                     style="min-height:220px;">
-                    <input type="file" id="file-input" accept="application/pdf" multiple
+                    <input type="file" id="file-input" accept="application/pdf,image/png,image/jpeg,image/webp,image/bmp,image/gif,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.gif" multiple
                         class="absolute inset-0 opacity-0 cursor-pointer z-0" style="height:100%" />
 
                     <!-- empty state -->
@@ -475,10 +475,10 @@
                                     d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                             </svg>
                         </div>
-                        <h3 class="text-base font-semibold" style="color:var(--text-1)">Drop your PDF files here</h3>
+                        <h3 class="text-base font-semibold" style="color:var(--text-1)">Drop your PDF or image files here</h3>
                         <p class="text-xs mt-1.5 max-w-sm" style="color:var(--text-3)">
-                            Select local PDFs. The browser processes them locally, extracts text &amp; images (including
-                            math and Arabic), then outputs clean Markdown.
+                            Select local PDFs or images. The browser processes them locally, extracts text and images (including
+                            math and Arabic), then outputs clean Markdown. Images are read with the built-in OCR.
                         </p>
                         <div class="mt-4 p-3 rounded-xl max-w-md text-left text-[11px] border leading-normal"
                              style="background:rgba(235, 94, 40, 0.04); border-color: rgba(235, 94, 40, 0.15); color: var(--text-2);">
@@ -987,6 +987,8 @@
                             <ul class="text-sm leading-relaxed space-y-1.5 list-disc pl-5" style="color:var(--text-2)">
                                 <li><strong>Standard PDFs:</strong> Extracts native text, images, and tables.</li>
                                 <li><strong>Scanned PDFs:</strong> Built-in OCR processes textless pages.</li>
+                                <li><strong>Images:</strong> PNG, JPG, WebP, BMP and GIF files are read with the
+                                    built-in OCR and converted as one-page documents.</li>
                                 <li><strong>Password-Protected PDFs:</strong> Safely prompts for passwords locally.</li>
                                 <li><strong>Academic PDFs:</strong> Parses LaTeX formulas &amp; multi-column layouts.
                                 </li>

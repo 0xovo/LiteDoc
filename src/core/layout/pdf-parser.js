@@ -641,6 +641,73 @@ export const executePdfConversion = async function (files) {
 
     const checkSkip = () => { if (state.isSkippingFile) throw new Error('SKIP_FILE'); };
 
+    // Image input support: an image file is a one-page scanned document.
+    // It goes through the same Tesseract OCR call the scanned-page path
+    // uses (multi-region layout, the Q5 variant trial and the script
+    // rescue all live inside that call); only the raster source differs.
+    const IMAGE_FILE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'];
+    const isImageFile = (f) => {
+        if (!f) return false;
+        const name = (f.name || '').toLowerCase();
+        if (IMAGE_FILE_EXTS.some(ext => name.endsWith(ext))) return true;
+        return !!f.type && f.type.startsWith('image/') && f.type !== 'image/svg+xml';
+    };
+    const imageFileToOcrCanvas = async (f) => {
+        // EXIF orientation first: createImageBitmap with imageOrientation
+        // 'from-image' where available; the Image fallback relies on the
+        // browser applying EXIF orientation to decoded images, which
+        // Chromium and Firefox both do by default. An animated GIF or
+        // WebP decodes to its first frame, which is all a page can hold.
+        let bmp = null;
+        if (typeof createImageBitmap === 'function') {
+            try { bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }); }
+            catch (e) { try { bmp = await createImageBitmap(f); } catch (e2) { bmp = null; } }
+        }
+        let drawSrc = bmp;
+        let srcW = bmp ? bmp.width : 0;
+        let srcH = bmp ? bmp.height : 0;
+        if (!drawSrc) {
+            drawSrc = await new Promise((resolve, reject) => {
+                const url = URL.createObjectURL(f);
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
+                img.src = url;
+            });
+            srcW = drawSrc.naturalWidth; srcH = drawSrc.naturalHeight;
+        }
+        // OCR scale: scanned pages are rendered at 2.0x and the Q5 trial
+        // aims at about 300 DPI. Bring a small image up to a 200 DPI A4
+        // width (1654 px, capped at 3x), leave mid-size images alone, and
+        // cap very large images at 2500 px wide so the canvas stays bounded.
+        let scale = 1;
+        if (srcW > 0 && srcW < 1654) scale = Math.min(3, 1654 / srcW);
+        else if (srcW > 2500) scale = 2500 / srcW;
+        const canv = document.createElement('canvas');
+        canv.width = Math.max(1, Math.round(srcW * scale));
+        canv.height = Math.max(1, Math.round(srcH * scale));
+        const ctx = canv.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canv.width, canv.height);
+        ctx.drawImage(drawSrc, 0, 0, canv.width, canv.height);
+        if (bmp && typeof bmp.close === 'function') bmp.close();
+        return canv;
+    };
+    const rotateCanvas180 = (src) => {
+        const c = document.createElement('canvas');
+        c.width = src.width; c.height = src.height;
+        const x = c.getContext('2d');
+        x.translate(c.width, c.height);
+        x.rotate(Math.PI);
+        x.drawImage(src, 0, 0);
+        return c;
+    };
+    const ocrMeanWordConfidence = (res) => {
+        const ws = (res && res.words) ? res.words.filter(w => w && w.text && w.text.trim()) : [];
+        if (!ws.length) return 0;
+        return ws.reduce((a, w) => a + (w.confidence || 0), 0) / ws.length;
+    };
+
     // RTL script detection — Arabic, Hebrew, Syriac, Thaana, etc.
     function containsRTL(str) {
         const rtlRegex = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB00-\uFDFF\uFE70-\uFEFF]/g;
@@ -666,31 +733,38 @@ export const executePdfConversion = async function (files) {
             checkSkip();
             
             // --- Handle Direct Image OCR ---
-            if (file.type && file.type.startsWith('image/')) {
+            if (isImageFile(file)) {
                 logToTerminal(`[OCR] Direct image detected: ${file.name}. Starting OCR...`, 'info');
-                const img = await new Promise((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = e => {
-                        const img = new Image();
-                        img.onload = () => resolve(img);
-                        img.onerror = reject;
-                        img.src = e.target.result;
-                    };
-                    reader.onerror = reject;
-                    reader.readAsDataURL(file);
-                });
-                
-                const canv = document.createElement('canvas');
-                canv.width = img.width; canv.height = img.height;
-                const ctx = canv.getContext('2d');
-                ctx.drawImage(img, 0, 0);
-                
+                const canv = await imageFileToOcrCanvas(file);
                 const ocrLang = (addons.__litedocAddons && addons.__litedocAddons._settings.ocrLang) || 'eng';
-                const ocrResult = await addons.__litedocAddons.ocrCanvas(canv, file.name, { ocrLang, ocrEnabled: true });
+                let ocrResult = await addons.__litedocAddons.ocrCanvas(canv, file.name, { ocrLang, ocrEnabled: true });
+                let meanConf = ocrMeanWordConfidence(ocrResult);
+                // Orientation trial: EXIF covers camera photos, but a scan or a
+                // screenshot can be upside down with no flag at all. OCR of an
+                // upside-down page scores like the Q5 low-confidence trigger
+                // (under 80 mean word confidence), so only then spend one extra
+                // pass on the 180 degree rotation and keep whichever reads better.
+                if (meanConf > 0 && meanConf < 80) {
+                    try {
+                        const rotCanv = rotateCanvas180(canv);
+                        const rotResult = await addons.__litedocAddons.ocrCanvas(rotCanv, file.name, { ocrLang, ocrEnabled: true });
+                        const rotConf = ocrMeanWordConfidence(rotResult);
+                        if (rotConf > meanConf) {
+                            logToTerminal(`[OCR] Image reads better rotated 180 degrees (${rotConf.toFixed(1)} vs ${meanConf.toFixed(1)} mean confidence); keeping the rotated pass.`, 'info');
+                            ocrResult = rotResult;
+                            meanConf = rotConf;
+                        }
+                        rotCanv.width = 0; rotCanv.height = 0;
+                    } catch (e) {
+                        logToTerminal(`[OCR] Orientation trial failed: ${e.message || e}`, 'warn');
+                    }
+                }
                 canv.width = 0; canv.height = 0;
-                
-                const mdText = `\x3C!-- Converted from ${file.name} (Direct OCR${ocrResult && ocrResult.isMultiRegion ? ' - Multi-Region' : ''}) --\x3E\n\n## OCR Result\n\n${ocrResult ? ocrResult.text : ''}`;
-                state.processedData.push({ filename: file.name, status: 'success', mdText, extractedImages: [], inlineRenders: {}, numPages: 1 });
+                const mdText = `\x3C!-- Converted from ${file.name} — 1 page --\x3E\n\n## Page 1\n\n${ocrResult && ocrResult.text ? ocrResult.text.trim() : ''}`;
+                const lowConfidencePages = (meanConf > 0 && meanConf < 80)
+                    ? [{ page: 1, confidence: 'low', reasons: [`Image OCR mean word confidence ${meanConf.toFixed(1)}`] }]
+                    : [];
+                state.processedData.push({ filename: file.name, status: 'success', mdText, extractedImages: [], inlineRenders: {}, numPages: 1, layout: [], sourceMap: [], lowConfidencePages });
                 continue fileLoop;
             }
 

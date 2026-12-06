@@ -182,7 +182,7 @@ def cmd_convert(args) -> int:
                 else:
                     p = Path(spec)
                     if p.is_dir():
-                        matches = sorted(p.rglob("*.pdf"))
+                        matches = sorted(m for m in p.rglob("*") if m.is_file() and m.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"))
                     else:
                         matches = [p]
             else:
@@ -411,8 +411,8 @@ def main(argv=None) -> None:
     parser.add_argument("--version", action="version", version=f"litedoc-cli {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    conv = sub.add_parser("convert", help="Convert PDF file(s) to Markdown")
-    conv.add_argument("files", nargs="+", help="PDF paths / globs, or '-' for stdin")
+    conv = sub.add_parser("convert", help="Convert PDF or image file(s) to Markdown")
+    conv.add_argument("files", nargs="+", help="PDF or image paths / globs, or '-' for stdin")
     conv.add_argument("-o", "--output", help="Output file, or directory for batches")
     conv.add_argument("--ocr", action="store_true", help="Enable OCR for scanned pages")
     conv.add_argument("--lang", default="auto",
