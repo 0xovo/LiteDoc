@@ -320,7 +320,6 @@ document.addEventListener('paste', e => {
     if (e.clipboardData && e.clipboardData.files.length) {
         const files = Array.from(e.clipboardData.files).filter(isSupportedInputFile);
         handleFilesSelected(files, e.clipboardData.files.length);
-        if (files.length > 0) showToast(`${files.length} file(s) pasted!`);
     }
 });
 
