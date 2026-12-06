@@ -23,6 +23,10 @@ function isSupportedInputFile(f) {
     return !!f.type && f.type.startsWith('image/') && f.type !== 'image/svg+xml';
 }
 
+function escapeFileName(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function formatBytes(bytes) {
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
@@ -90,7 +94,7 @@ function renderDropZone() {
                     <div style="width:24px;height:28px;flex-shrink:0">${pdfIconSvg(isProtected ? 'var(--danger)' : 'var(--accent)')}</div>
                     <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;">
                         <div style="display:flex;align-items:center;min-width:0">
-                            <span style="font-size:12px;font-weight:600;color:var(--text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${f.name}">${f.name}</span>
+                            <span style="font-size:12px;font-weight:600;color:var(--text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeFileName(f.name)}">${escapeFileName(f.name)}</span>
                             ${triageTag}
                         </div>
                         <span style="font-size:10px;color:var(--text-3);font-family:'JetBrains Mono',monospace">${formatBytes(f.size)} ${f.pages ? '• ' + f.pages + ' pages' : (isProtected ? '• Click to unlock' : '')}</span>

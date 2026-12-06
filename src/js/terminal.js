@@ -110,6 +110,12 @@ System: ${JSON.stringify(meta, null, 2)}
     console.error('LiteDoc Async Fatal:', e.reason);
 });
 
+// Log messages carry file names and other untrusted text and are
+// rendered as HTML; escape them before they reach innerHTML.
+function escapeLogText(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 // term
 function logToTerminal(msg, type = 'info') {
     const term = document.getElementById('terminal');
@@ -122,7 +128,7 @@ function logToTerminal(msg, type = 'info') {
     const colors = { info: 'var(--accent)', success: 'var(--success)', warn: 'var(--warn)', error: 'var(--danger)' };
     const labels = { info: 'INFO', success: 'SUCCESS', warn: 'WARN', error: 'ERROR' };
     
-    const htmlContent = `<span style="color:${colors[type]}">[${timestamp}] ${labels[type]}:</span> ${msg}`;
+    const htmlContent = `<span style="color:${colors[type]}">[${timestamp}] ${labels[type]}:</span> ${escapeLogText(msg)}`;
 
     if (term) {
         const p = document.createElement('p');
