@@ -2108,11 +2108,13 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
                 catch (e) { try { bmp = await createImageBitmap(f); } catch (e2) { bmp = null; } }
             }
             let drawSrc = bmp;
+            let fallbackUrl = null;
             let srcW = bmp ? bmp.width : 0;
             let srcH = bmp ? bmp.height : 0;
             if (!drawSrc) {
                 drawSrc = await new Promise((resolve, reject) => {
                     const url = URL.createObjectURL(f);
+                    fallbackUrl = url;
                     const img = new Image();
                     img.onload = () => resolve(img);
                     img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
@@ -2127,6 +2129,21 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             let scale = 1;
             if (srcW > 0 && srcW < 1654) scale = Math.min(3, 1654 / srcW);
             else if (srcW > 2500) scale = 2500 / srcW;
+            // Total-pixel and per-dimension ceilings: the width rules
+            // alone leave a tall image unbounded, and the main OCR pass
+            // plus the 180 degree trial canvas both allocate at this
+            // size. 16 MP is the ceiling the Q5 variant trial already
+            // enforces (MAX_VARIANT_PIXELS in the OCR module); a 300 DPI
+            // A4 page is about 8.7 MP, so real scans stay untouched.
+            const MAX_IMAGE_PIXELS = 16000000;
+            const MAX_IMAGE_DIM = 12000;
+            if (srcW > 0 && srcH > 0) {
+                if (srcW * srcH * scale * scale > MAX_IMAGE_PIXELS) {
+                    scale = Math.sqrt(MAX_IMAGE_PIXELS / (srcW * srcH));
+                }
+                if (srcW * scale > MAX_IMAGE_DIM) scale = MAX_IMAGE_DIM / srcW;
+                if (srcH * scale > MAX_IMAGE_DIM) scale = MAX_IMAGE_DIM / srcH;
+            }
             const canv = document.createElement('canvas');
             canv.width = Math.max(1, Math.round(srcW * scale));
             canv.height = Math.max(1, Math.round(srcH * scale));
@@ -2134,6 +2151,7 @@ function isTextHeavyFigureCluster(cluster, lineGroups) {
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, canv.width, canv.height);
             ctx.drawImage(drawSrc, 0, 0, canv.width, canv.height);
+            if (fallbackUrl) { URL.revokeObjectURL(fallbackUrl); fallbackUrl = null; }
             if (bmp && typeof bmp.close === 'function') bmp.close();
             return canv;
         };
